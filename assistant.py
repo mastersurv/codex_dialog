@@ -1,20 +1,16 @@
-"""Windows conversation assistant with cloud and local transcription."""
+"""Windows conversation assistant with Deepgram transcription."""
 from tkinter import simpledialog, messagebox
 from cloud_speech import open_channel, save_key
 import audioop
-import io
-import wave
 import json
 import os
 import queue
 from codex_session import CodexSession, DEFAULT_MODELS
 from window_privacy import Presentation
 from overlay import Overlay
-import subprocess
 import threading
 import time
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 import tkinter as tk
@@ -25,49 +21,18 @@ import pyaudiowpatch as pa
 import win32gui
 import win32process
 from PIL import ImageGrab
-from vosk import KaldiRecognizer, Model, SetLogLevel
 
-ROOT = Path(__file__).resolve().parent
 MODEL_SETTINGS = Path(os.environ["LOCALAPPDATA"]) / "Dialog" / "models.json"
-RUNTIME = ROOT / "runtime"
-MODEL = RUNTIME / "vosk-model-small-ru-0.22"
-NO_WINDOW = subprocess.CREATE_NO_WINDOW
-ENGINE = RUNTIME / "whisper"
-TERMS = "Backend, frontend, backend developer, API, Python, SQL, Docker, Kubernetes."
-
-
-def refine(pcm, terms):
-    buffer = io.BytesIO()
-    with wave.open(buffer, "wb") as wav:
-        wav.setparams((1, 2, 16000, 0, "NONE", ""))
-        wav.writeframes(pcm)
-    context = min(1500, max(350, len(pcm) // 640 + 150))
-    command = [str(ENGINE / "whisper-cli.exe"), "-m", "small.bin", "-l", "ru",
-               "-t", "3", "-ac", str(context), "-bs", "2", "-nf", "-np", "-nt",
-               "-otxt", "-of", "-", "-f", "-"]
-    if terms:
-        command.extend(["--prompt", terms[:500]])
-    result = subprocess.run(command, cwd=ENGINE, input=buffer.getvalue(), capture_output=True,
-                            timeout=60, creationflags=NO_WINDOW, check=True)
-    return " ".join(result.stdout.decode("utf-8").split())
 
 
 class AudioInput:
-    def __init__(self, audio, device, label, model, events):
+    def __init__(self, audio, device, label, cloud):
         self.label = label
-        self.events = events
         self.rate = int(device["defaultSampleRate"])
         self.channels = min(2, int(device["maxInputChannels"]))
-        self.rec = KaldiRecognizer(model, 16000) if model is not None else None
-        self.cloud = None
+        self.cloud = cloud
         self.state = None
-        self.last = ""
         self.blocks = queue.Queue(maxsize=50)
-        self.pcm = bytearray()
-        self.started = False
-        self.too_long = False
-        self.loopback = device["isLoopbackDevice"]
-        self.last_block = None
         self.stream = audio.open(
             format=pa.paInt16, channels=self.channels, rate=self.rate,
             input=True, input_device_index=device["index"],
@@ -86,37 +51,10 @@ class AudioInput:
         if self.channels == 2:
             data = audioop.tomono(data, 2, .5, .5)
         data, self.state = audioop.ratecv(data, 2, 1, self.rate, 16000, self.state)
-        if self.cloud:
-            self.cloud.feed(data)
-            return
-        # Keep a short lead-in while the device is sending silence.
-        if not self.started:
-            self.started = bool(self.last) or audioop.rms(data, 2) >= 30
-            del self.pcm[:-12800]
-        self.pcm.extend(data)
-        if len(self.pcm) > 32000 * 28:
-            if self.last:
-                self.too_long = True
-            del self.pcm[:32000]
-        if self.rec.AcceptWaveform(data):
-            self.finish(self.rec.Result())
-        else:
-            partial = json.loads(self.rec.PartialResult())["partial"]
-            if partial != self.last:
-                self.events.put(("speech", (self.label, partial, False)))
-                self.last = partial
-
-    def finish(self, result):
-        words = json.loads(result)["text"]
-        clip = bytes(self.pcm) if words and not self.too_long else b""
-        self.events.put(("speech", (self.label, words, True, clip)))
-        self.pcm.clear()
-        self.started = False
-        self.too_long = False
-        self.last = ""
+        self.cloud.feed(data)
 
 
-def capture_session(devices, model, stop, events):
+def capture_session(devices, stop, events):
     # PortAudio initialisation, stream lifecycle and teardown share one owner.
     with ExitStack() as stack:
         audio = pa.PyAudio()
@@ -132,13 +70,12 @@ def capture_session(devices, model, stop, events):
             if not matches:
                 raise RuntimeError(f"{label}: устройство недоступно. Проверьте подключение и перезапустите Диалог.")
             device = next((d for d in matches if d["index"] == selected["index"]), matches[0])
+            cloud = stack.enter_context(open_channel(label, events, stop))
             try:
-                source = AudioInput(audio, device, label, model, events)
+                source = AudioInput(audio, device, label, cloud)
             except OSError as exc:
                 raise RuntimeError(f"{label}: {exc}") from exc
             stack.callback(source.stream.close)
-            if model is None:
-                source.cloud = stack.enter_context(open_channel(label, events, stop))
             sources.append(source)
         for source in sources:
             if stop.is_set():
@@ -149,26 +86,15 @@ def capture_session(devices, model, stop, events):
         while not stop.is_set():
             idle = True
             for source in sources:
-                if source.cloud:
-                    source.cloud.tick()
+                source.cloud.tick()
                 try:
                     block = source.blocks.get_nowait()
                 except queue.Empty:
-                    # WASAPI can stop delivering loopback audio when playback ends.
-                    if (not source.cloud and source.loopback and source.last_block is not None
-                            and time.monotonic() - source.last_block >= 0.8):
-                        source.finish(source.rec.FinalResult())
-                        source.state = None
-                        source.last_block = None
                     continue
                 idle = False
                 source.process(block)
-                source.last_block = time.monotonic()
             if idle:
                 stop.wait(.015)
-    for source in sources:
-        if source.rec is not None:
-            source.finish(source.rec.FinalResult())
 
 
 def windows():
@@ -226,10 +152,6 @@ class App:
         self.stop = threading.Event()
         self.workers = []
         self.rows, self.partial = [], {}
-        self.decoder = ThreadPoolExecutor(max_workers=1)
-        self.refining = {}
-        self.precise = tk.BooleanVar(value=True)
-        self.model = None
         self.ready = set()
         self.auto = tk.BooleanVar(value=False)
         self.fragments = []
@@ -281,27 +203,13 @@ class App:
         speech.grid(row=4, columnspan=3, sticky="nsew")
         provider = ttk.Frame(speech)
         provider.pack(fill="x", pady=(0, 6))
-        self.cloud = tk.BooleanVar(value=True)
-        self.cloud_box = ttk.Checkbutton(provider, text="Deepgram Nova-3 · русский", variable=self.cloud,
-                                         command=self.change_provider)
-        self.cloud_box.pack(side="left")
+        ttk.Label(provider, text="Deepgram Nova-3 · русский").pack(side="left")
         self.key_button = ttk.Button(provider, text="Изменить ключ", command=self.change_key)
         self.key_button.pack(side="right")
-        self.notice = ttk.Label(provider, text="  Звук обоих каналов передаётся в Deepgram")
-        self.notice.pack(side="left")
-        settings = ttk.Frame(speech)
-        self.local_settings = settings
-        settings.pack(fill="x", pady=(0, 6))
-        ttk.Checkbutton(settings, text="Уточнять через Whisper", variable=self.precise).pack(side="left")
-        ttk.Label(settings, text="  Термины  ").pack(side="left")
-        self.terms = ttk.Entry(settings)
-        self.terms.insert(0, TERMS)
-        self.terms.pack(side="left", fill="x", expand=True)
-        self.quality = ttk.Label(settings)
-        self.quality.pack(side="left")
+        ttk.Label(provider, text="  Звук обоих каналов передаётся в Deepgram").pack(side="left")
+
         self.tx = ScrolledText(speech, height=7, wrap="word", state="disabled")
         self.tx.pack(fill="both", expand=True)
-        self.change_provider()
         models = ttk.Frame(speech)
         models.pack(fill="x", pady=(8, 0))
         self.selected = DEFAULT_MODELS.copy()
@@ -381,14 +289,6 @@ class App:
         except OSError:
             messagebox.showwarning("Модели Codex", "Выбор действует только до закрытия приложения.")
 
-    def change_provider(self):
-        if self.cloud.get():
-            self.local_settings.pack_forget()
-            self.notice.config(text="  Звук обоих каналов передаётся в Deepgram")
-        else:
-            self.local_settings.pack(before=self.tx.frame, fill="x", pady=(0, 6))
-            self.notice.config(text="  Локальное распознавание Vosk")
-
     def change_key(self):
         key = simpledialog.askstring("Deepgram", "Новый API-ключ Deepgram", show="*", parent=self.root)
         if key and key.strip():
@@ -407,7 +307,6 @@ class App:
             return
         self.root.after_cancel(self.poll_timer)
         self.server.close()
-        self.decoder.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
     def refresh(self):
@@ -429,16 +328,12 @@ class App:
             return
         self.stop.clear()
         self.ready.clear()
-        cloud = self.cloud.get()
-        self.cloud_box.config(state="disabled")
         self.key_button.config(state="disabled")
-        self.status.config(text="Подключение к Deepgram…" if cloud else "Загрузка распознавания…")
+        self.status.config(text="Подключение к Deepgram…")
         devices = [(self.mics[self.mic.get()], "Вы"), (self.loops[self.loop.get()], "Собеседник")]
         def session():
             try:
-                if not cloud and self.model is None:
-                    self.model = Model(str(MODEL))
-                capture_session(devices, None if cloud else self.model, self.stop, self.events)
+                capture_session(devices, self.stop, self.events)
             except Exception as exc:
                 self.events.put(("error", str(exc)))
             finally:
@@ -452,22 +347,6 @@ class App:
     def transcript(self):
         lines = [prefix + words for prefix, words in self.rows]
         return "\n".join(lines + [f"{k}: {v} …" for k,v in self.partial.items() if v])
-
-    def update_text(self):
-        for index, future in list(self.refining.items()):
-            if not future.done():
-                continue
-            del self.refining[index]
-            try:
-                text = future.result()
-                if text:
-                    self.rows[index][1] = text
-            except (OSError, subprocess.SubprocessError, UnicodeError):
-                self.precise.set(False)
-                self.quality.config(text="  Ошибка Whisper · используется Vosk")
-            self.display(self.tx, self.transcript())
-        if self.precise.get():
-            self.quality.config(text=f"  Уточняю: {len(self.refining)}" if self.refining else "")
 
     @staticmethod
     def display(widget, text):
@@ -534,10 +413,7 @@ class App:
             self.deadline = None
         if self.auto_token or self.manual_token or not self.pending:
             return
-        indices, end = self.pending[0]
-        if any(i in self.refining for i in indices):
-            return
-        self.pending.popleft()
+        indices, end = self.pending.popleft()
         question = " ".join(self.rows[i][1] for i in indices)
         context = "\n".join(prefix + words for prefix, words in self.rows[:end])[-6000:]
         self.auto_question = question
@@ -565,17 +441,15 @@ class App:
                 self.hint_status.config(text="Автоподсказки · слушаю собеседника")
 
     def poll(self):
-        changed = bool(self.refining) or not self.events.empty()
+        changed = not self.events.empty()
         while not self.events.empty():
             kind, value = self.events.get()
             if kind == "speech":
-                label, words, final, *clips = value
+                label, words, final = value
                 self.partial[label] = "" if final else words
                 if final and words:
                     index = len(self.rows)
                     self.rows.append([f"{time.strftime('%H:%M:%S')}  {label}: ", words])
-                    if self.precise.get() and clips and clips[0] and len(self.refining) < 4:
-                        self.refining[index] = self.decoder.submit(refine, clips[0], self.terms.get().strip())
                 if self.auto.get() and label == "Собеседник" and self.workers and not self.stop.is_set():
                     if final and words.strip():
                         self.fragments.append(index)
@@ -589,7 +463,6 @@ class App:
                 self.failed = True
                 self.status.config(text=value)
             elif kind == "stopped":
-                self.cloud_box.config(state="normal")
                 self.key_button.config(state="normal")
                 self.partial.clear()
                 self.display(self.tx, self.transcript())
@@ -615,7 +488,6 @@ class App:
                         and not "NO_HINT".startswith(value[1].strip()) and self.overlay.active == 0):
                     self.overlay.show(2)
                 self.show_reply(*value, done=kind == "reply")
-        self.update_text()
         self.auto_tick()
         if changed:
             self.overlay.render()
@@ -623,7 +495,6 @@ class App:
 
 
 if __name__ == "__main__":
-    SetLogLevel(-1)
     root = tk.Tk()
     root.withdraw()
     App(root)

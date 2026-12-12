@@ -10,8 +10,6 @@ if exist "%PY%" (
 if errorlevel 1 goto fail
 "runtime\env\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto fail
-"runtime\env\Scripts\python.exe" setup_model.py
-if errorlevel 1 goto fail
 echo Ready. Open Start.cmd.
 pause
 exit /b 0
