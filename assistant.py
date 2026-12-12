@@ -1,6 +1,6 @@
 """Desktop conversation assistant with Deepgram transcription."""
 from tkinter import simpledialog, messagebox
-from cloud_speech import save_key
+from cloud_speech import load_key, save_key
 import json
 import os
 import sys
@@ -184,6 +184,12 @@ class App:
             temp.replace(MODEL_SETTINGS)
         except OSError:
             messagebox.showwarning("Модели Codex", "Выбор действует только до закрытия приложения.")
+
+    def first_launch(self):
+        try:
+            load_key()
+        except ValueError:
+            self.change_key()
 
     def change_key(self):
         key = simpledialog.askstring("Deepgram", "Новый API-ключ Deepgram", show="*", parent=self.root)
@@ -407,6 +413,8 @@ class App:
 if __name__ == "__main__":
     root = tk.Tk()
     root.withdraw()
-    App(root)
+    app = App(root)
     root.deiconify()
+    if os.name == "nt":
+        root.after(250, app.first_launch)
     root.mainloop()
