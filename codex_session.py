@@ -80,8 +80,10 @@ class CodexSession:
 
     def connect(self):
         self.events.put(("server", "Codex · подключение…"))
-        executable = shutil.which("codex.exe")
+        executable = shutil.which("codex.exe" if os.name == "nt" else "codex")
         if not executable:
+            if os.name != "nt":
+                raise RuntimeError("Codex CLI не найден в PATH")
             folder = Path(os.environ["LOCALAPPDATA"]) / "OpenAI/Codex/bin"
             candidates = list(folder.glob("*/codex.exe"))
             if not candidates:
@@ -94,9 +96,9 @@ class CodexSession:
         self.process = subprocess.Popen(
             [executable, "app-server", "-c", 'forced_login_method="chatgpt"'],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            encoding="utf-8", cwd=self.folder, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+            encoding="utf-8", cwd=self.folder, env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         threading.Thread(target=self.read_lines, args=(self.process.stdout, self.inbox), daemon=True).start()
-        self.request("initialize", clientInfo=dict(name="dialog_windows", version="1.0"))
+        self.request("initialize", clientInfo=dict(name="dialog_desktop", version="1.0"))
         self.send("initialized", {}, notification=True)
         account = self.request("account/read").get("account") or {}
         if account.get("type") != "chatgpt":

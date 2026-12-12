@@ -1,122 +1,26 @@
-"""Windows conversation assistant with Deepgram transcription."""
+"""Desktop conversation assistant with Deepgram transcription."""
 from tkinter import simpledialog, messagebox
-from cloud_speech import open_channel, save_key
-import audioop
+from cloud_speech import save_key
 import json
 import os
+import sys
 import queue
 from codex_session import CodexSession, DEFAULT_MODELS
-from window_privacy import Presentation
 from overlay import Overlay
 import threading
 import time
 from collections import deque
-from contextlib import ExitStack
-from pathlib import Path
 import tkinter as tk
 from tkinter import ttk
 from tkinter.scrolledtext import ScrolledText
 
-import pyaudiowpatch as pa
-import win32gui
-import win32process
-from PIL import ImageGrab
-
-MODEL_SETTINGS = Path(os.environ["LOCALAPPDATA"]) / "Dialog" / "models.json"
-
-
-class AudioInput:
-    def __init__(self, audio, device, label, cloud):
-        self.label = label
-        self.rate = int(device["defaultSampleRate"])
-        self.channels = min(2, int(device["maxInputChannels"]))
-        self.cloud = cloud
-        self.state = None
-        self.blocks = queue.Queue(maxsize=50)
-        self.stream = audio.open(
-            format=pa.paInt16, channels=self.channels, rate=self.rate,
-            input=True, input_device_index=device["index"],
-            frames_per_buffer=self.rate // 10, start=False,
-            stream_callback=self.capture,
-        )
-
-    def capture(self, data, frame_count, timing, flags):
-        try:
-            self.blocks.put_nowait(data)
-        except queue.Full:
-            pass
-        return None, pa.paContinue
-
-    def process(self, data):
-        if self.channels == 2:
-            data = audioop.tomono(data, 2, .5, .5)
-        data, self.state = audioop.ratecv(data, 2, 1, self.rate, 16000, self.state)
-        self.cloud.feed(data)
-
-
-def capture_session(devices, stop, events):
-    # PortAudio initialisation, stream lifecycle and teardown share one owner.
-    with ExitStack() as stack:
-        audio = pa.PyAudio()
-        stack.callback(audio.terminate)
-        sources = []
-        available = [audio.get_device_info_by_index(i) for i in range(audio.get_device_count())]
-        for selected, label in devices:
-            if stop.is_set():
-                return
-            matches = [d for d in available if d["name"] == selected["name"]
-                       and d["isLoopbackDevice"] == selected["isLoopbackDevice"]
-                       and d["hostApi"] == selected["hostApi"] and d["maxInputChannels"]]
-            if not matches:
-                raise RuntimeError(f"{label}: устройство недоступно. Проверьте подключение и перезапустите Диалог.")
-            device = next((d for d in matches if d["index"] == selected["index"]), matches[0])
-            cloud = stack.enter_context(open_channel(label, events, stop))
-            try:
-                source = AudioInput(audio, device, label, cloud)
-            except OSError as exc:
-                raise RuntimeError(f"{label}: {exc}") from exc
-            stack.callback(source.stream.close)
-            sources.append(source)
-        for source in sources:
-            if stop.is_set():
-                return
-            source.stream.start_stream()
-            stack.callback(source.stream.stop_stream)
-            events.put(("ready", source.label))
-        while not stop.is_set():
-            idle = True
-            for source in sources:
-                source.cloud.tick()
-                try:
-                    block = source.blocks.get_nowait()
-                except queue.Empty:
-                    continue
-                idle = False
-                source.process(block)
-            if idle:
-                stop.wait(.015)
-
-
-def windows():
-    found = {}
-    def visit(hwnd, _):
-        title = win32gui.GetWindowText(hwnd)
-        if (title and win32gui.IsWindowVisible(hwnd) and not win32gui.IsIconic(hwnd)
-                and win32process.GetWindowThreadProcessId(hwnd)[1] != os.getpid()):
-            found[f"{title}  ·  {hwnd:X}"] = hwnd
-        return True
-    win32gui.EnumWindows(visit, None)
-    return found
-
-
-def capture_window(hwnd):
-    if not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
-        raise ValueError("Выбранное окно закрыто или свёрнуто. Обновите список.")
-    image = ImageGrab.grab(window=hwnd)
-    if min(image.size) < 2 or all(lo == hi for lo, hi in image.convert("RGB").getextrema()):
-        raise ValueError("Окно вернуло пустой кадр. Разверните окно или выберите другое.")
-    image.thumbnail((2560, 1600))
-    return image
+LINUX = sys.platform.startswith("linux")
+if LINUX:
+    from linux_backend import (Presentation, MODEL_SETTINGS, audio_devices,
+                               capture_session, windows, capture_window)
+else:
+    from windows_backend import (Presentation, MODEL_SETTINGS, audio_devices,
+                                 capture_session, windows, capture_window)
 
 
 def make_prompt(transcript, question, image=None, *, manual=False):
@@ -163,16 +67,7 @@ class App:
         body = ttk.Frame(root, padding=16)
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
-        audio = pa.PyAudio()
-        try:
-            wasapi = audio.get_host_api_info_by_type(pa.paWASAPI)
-            devs = [audio.get_device_info_by_index(i) for i in range(audio.get_device_count())]
-            self.mics = {d["name"] + f' [{d["index"]}]': d for d in devs if d["hostApi"] == wasapi["index"] and d["maxInputChannels"] and not d["isLoopbackDevice"]}
-            self.loops = {d["name"] + f' [{d["index"]}]': d for d in devs if d["isLoopbackDevice"]}
-            default_mic = wasapi["defaultInputDevice"]
-            default_out = next((d["name"] for d in devs if d["index"] == wasapi["defaultOutputDevice"]), None)
-        finally:
-            audio.terminate()
+        self.mics, self.loops, default_mic, default_out = audio_devices()
         def select(row, title, choices):
             ttk.Label(body, text=title).grid(row=row, column=0, sticky="w", padx=(0,12))
             box = ttk.Combobox(body, state="readonly", values=list(choices))
@@ -189,9 +84,10 @@ class App:
             if default_out and default_out in key:
                 self.loop.set(key)
                 break
+        self.capturing = False
         self.targets = windows()
         self.win = select(2, "Окно для снимка", self.targets)
-        self.win.set("")
+        self.win.set(next(iter(self.targets)) if LINUX else "")
         ttk.Button(body, text="Обновить", command=self.refresh).grid(row=2, column=2)
         self.toggle = ttk.Button(body, text="Начать запись", command=self.record)
         self.toggle.grid(row=3, column=0, sticky="w", pady=8)
@@ -294,9 +190,9 @@ class App:
         if key and key.strip():
             try:
                 save_key(key)
-                self.status.config(text="Ключ сохранён в Windows")
+                self.status.config(text="Ключ сохранён в системном хранилище")
             except Exception:
-                messagebox.showerror("Deepgram", "Windows не удалось сохранить ключ.")
+                messagebox.showerror("Deepgram", "Не удалось сохранить ключ. Проверьте системное хранилище.")
 
     def close(self):
         self.presentation.closed.set()
@@ -310,6 +206,12 @@ class App:
         self.root.destroy()
 
     def refresh(self):
+        if LINUX and not self.workers:
+            self.mics, self.loops, _, _ = audio_devices()
+            for box, choices in ((self.mic, self.mics), (self.loop, self.loops)):
+                box["values"] = list(choices)
+                if box.get() not in choices:
+                    box.set(next(iter(choices), ""))
         self.targets = windows()
         self.win["values"] = list(self.targets)
         if self.win.get() not in self.targets:
@@ -324,7 +226,7 @@ class App:
             self.toggle.config(state="disabled")
             return
         if not self.mic.get() or not self.loop.get():
-            self.status.config(text="Выберите микрофон и устройство воспроизведения Windows")
+            self.status.config(text="Проверьте pactl и нажмите «Обновить»" if LINUX else "Выберите микрофон и устройство воспроизведения")
             return
         self.stop.clear()
         self.ready.clear()
@@ -360,6 +262,8 @@ class App:
         self.answer(with_image=False)
 
     def answer(self, with_image=True):
+        if self.capturing:
+            return
         self.overlay.show(1)
         self.root.after_idle(self.overlay.render)
         hwnd = self.targets.get(self.win.get()) if with_image else None
@@ -371,9 +275,15 @@ class App:
             self.display(self.out, "Введите вопрос или начните запись и дождитесь первых слов.")
             return
         try:
-            image = capture_window(hwnd) if with_image else None
+            self.capturing = with_image
+            image = capture_window(hwnd, self.root) if with_image else None
         except Exception as exc:
             self.display(self.out, str(exc))
+            return
+        finally:
+            self.capturing = False
+        if with_image and image is None:
+            self.display(self.out, "Снимок отменён.")
             return
         self.cancel_answer()
         self.reset_auto()

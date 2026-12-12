@@ -5,7 +5,10 @@ import time
 from collections import deque
 from contextlib import contextmanager
 
-import win32cred
+import os
+import subprocess
+if os.name == "nt":
+    import win32cred
 from websockets.sync.client import connect
 
 URL = ("wss://api.deepgram.com/v1/listen?model=nova-3&language=ru"
@@ -14,6 +17,11 @@ URL = ("wss://api.deepgram.com/v1/listen?model=nova-3&language=ru"
 
 
 def save_key(key):
+    if os.name != "nt":
+        subprocess.run(["secret-tool", "store", "--label=Dialog Deepgram",
+                        "application", "Dialog", "service", "Deepgram"],
+                       input=key.strip(), text=True, check=True, timeout=60)
+        return
     win32cred.CredWrite(dict(Type=1, TargetName="Dialog/Deepgram", UserName="Dialog",
                              CredentialBlob=key.strip(), Persist=2), 0)
 
@@ -71,12 +79,22 @@ class Channel:
             self.last_sent = now
 
 
-@contextmanager
-def open_channel(label, events, stop):
+def load_key():
+    if os.name != "nt":
+        result = subprocess.run(["secret-tool", "lookup", "application", "Dialog",
+                                 "service", "Deepgram"], capture_output=True, text=True, timeout=30)
+        if result.returncode or not result.stdout.strip():
+            raise ValueError("Сохраните ключ Deepgram и разблокируйте связку ключей.")
+        return result.stdout.strip()
     try:
-        key = win32cred.CredRead("Dialog/Deepgram", 1)["CredentialBlob"].decode("utf-16-le")
+        return win32cred.CredRead("Dialog/Deepgram", 1)["CredentialBlob"].decode("utf-16-le")
     except win32cred.error:
         raise ValueError("Сохраните ключ Deepgram перед записью.") from None
+
+
+@contextmanager
+def open_channel(label, events, stop):
+    key = load_key()
     with connect(URL, additional_headers={"Authorization": "Token " + key},
                  open_timeout=10, close_timeout=2) as socket:
         channel = Channel(socket, label, events, stop)

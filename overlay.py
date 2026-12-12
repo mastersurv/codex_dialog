@@ -1,5 +1,6 @@
 """Compact view sharing the main window's recording and answer controls."""
 import tkinter as tk
+import sys
 
 BG = "#101c2e"
 PANEL = "#20334b"
@@ -94,7 +95,7 @@ class Overlay:
         self.record.config(text="■ Стоп" if app.workers else "▶ Старт",
                            fg="#ff9999" if app.workers else ACCENT,
                            state=str(app.toggle.cget("state")))
-        self.info.config(text="Deepgram · RU")
+        self.info.config(text="Видно на экране" if sys.platform.startswith("linux") else "Deepgram · RU")
         self.cancel.config(state="normal" if app.manual_token else "disabled")
         self.hint.config(text="Подсказать · F8" if self.f8 else "Подсказать")
         status = [app.status, app.connection, app.hint_status][self.active].cget("text")

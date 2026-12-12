@@ -1,4 +1,5 @@
-PyAudioWPatch==0.2.12.9
+PyAudioWPatch==0.2.12.9; sys_platform == "win32"
 Pillow==13.0.0
-pywin32==312
+pywin32==312; sys_platform == "win32"
 websockets==17.4
+audioop-lts; python_version >= "3.13"
