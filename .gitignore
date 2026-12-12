@@ -1,0 +1,10 @@
+/runtime/
+__pycache__/
+*.py[cod]
+.env*
+.venv/
+*.log
+*.wav
+*.mp3
+*.png
+models.json
