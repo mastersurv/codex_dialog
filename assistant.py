@@ -2,6 +2,7 @@
 from tkinter import simpledialog, messagebox
 from cloud_speech import load_key, save_key
 import json
+import tempfile
 import os
 import sys
 import queue
@@ -21,6 +22,24 @@ if LINUX:
 else:
     from windows_backend import (Presentation, MODEL_SETTINGS, audio_devices,
                                  capture_session, windows, capture_window)
+
+
+PROFILE_PATH = MODEL_SETTINGS.with_name("profile.txt")
+
+
+def save_profile(text):
+    if not text:
+        PROFILE_PATH.unlink(missing_ok=True)
+        return
+    PROFILE_PATH.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=PROFILE_PATH.parent, delete=False)
+    try:
+        with tmp:
+            tmp.write(text.encode("utf-8"))
+        os.replace(tmp.name, PROFILE_PATH)
+    except OSError:
+        os.unlink(tmp.name)
+        raise
 
 
 def make_prompt(transcript, question, image=None, *, manual=False):
@@ -102,7 +121,17 @@ class App:
         ttk.Label(provider, text="Deepgram Nova-3 · русский").pack(side="left")
         self.key_button = ttk.Button(provider, text="Изменить ключ", command=self.change_key)
         self.key_button.pack(side="right")
-        ttk.Label(provider, text="  Звук обоих каналов передаётся в Deepgram").pack(side="left")
+        self.profile = ""
+        try:
+            self.profile = PROFILE_PATH.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError):
+            self.status.config(text="Не удалось прочитать профиль")
+        self.profile_button = ttk.Button(provider, command=lambda: self.edit_profile(body))
+        self.profile_button.pack(side="right", padx=6)
+        self.profile_status()
+        ttk.Label(provider, text="  Оба канала → Deepgram").pack(side="left")
 
         self.tx = ScrolledText(speech, height=7, wrap="word", state="disabled")
         self.tx.pack(fill="both", expand=True)
@@ -184,6 +213,46 @@ class App:
             temp.replace(MODEL_SETTINGS)
         except OSError:
             messagebox.showwarning("Модели Codex", "Выбор действует только до закрытия приложения.")
+
+    def profile_status(self):
+        self.profile_button.config(text="Обо мне · заполнено" if self.profile else "Обо мне")
+
+    def edit_profile(self, body):
+        panel = ttk.Frame(body, padding=16)
+        panel.place(relwidth=1, relheight=1)
+        panel.lift()
+        ttk.Label(panel, text="Обо мне", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
+        ttk.Label(panel, wraplength=650, text=(
+            "Укажите роль, стаж, технологии и 2–3 проекта. Опишите личный вклад и результаты. "
+            "Отметьте, с чем знакомы только в теории.")).pack(anchor="w", pady=10)
+        editor = ScrolledText(panel, wrap="word", undo=True, height=10)
+        editor.pack(fill="both", expand=True)
+        editor.insert("1.0", self.profile)
+        editor.focus_set()
+        ttk.Label(panel, wraplength=650, text=(
+            "Профиль хранится на этом компьютере открытым текстом и передаётся в Codex "
+            "с каждой подсказкой. Не добавляйте пароли и конфиденциальные данные. "
+            "Чтобы удалить профиль, сохраните пустое поле.")).pack(anchor="w", pady=12)
+        buttons = ttk.Frame(panel)
+        buttons.pack(fill="x")
+
+        def apply():
+            text = editor.get("1.0", "end-1c").strip()
+            if text != self.profile:
+                try:
+                    save_profile(text)
+                except OSError:
+                    messagebox.showerror("Обо мне", "Не удалось сохранить профиль.", parent=self.root)
+                    return
+                self.cancel_answer()
+                self.reset_auto()
+                self.profile = text
+                self.profile_status()
+            panel.destroy()
+
+        ttk.Button(buttons, text="Сохранить", command=apply).pack(side="right")
+        ttk.Button(buttons, text="Отмена", command=panel.destroy).pack(side="right", padx=8)
+        ttk.Button(buttons, text="Очистить", command=lambda: editor.delete("1.0", "end")).pack(side="left")
 
     def first_launch(self):
         try:
@@ -296,7 +365,7 @@ class App:
         self.display(self.out, "Codex готовит ответ…")
         prompt = make_prompt(transcript, question, image, manual=not with_image)
         mode = "image" if with_image else "text"
-        self.manual_token = self.server.submit(prompt, image, model=self.selected[mode])
+        self.manual_token = self.server.submit(prompt, image, model=self.selected[mode], profile=self.profile)
         self.cancel.config(state="normal")
 
     def cancel_answer(self):
@@ -336,7 +405,7 @@ class App:
         self.hint_status.config(text="Автоподсказки · проверяю реплику…")
         self.hints.mark_set("live", "end-1c")
         self.hints.mark_gravity("live", "left")
-        self.auto_token = self.server.submit(make_prompt(context, question), model=self.selected["text"])
+        self.auto_token = self.server.submit(make_prompt(context, question), model=self.selected["text"], profile=self.profile)
 
     def show_reply(self, token, text, done):
         if token is self.manual_token:

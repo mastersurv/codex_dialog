@@ -1,5 +1,7 @@
 """Offline tests. Run with python -m unittest in a desktop session or under Xvfb."""
 import queue
+import tempfile
+from pathlib import Path
 import socket
 import threading
 import unittest
@@ -56,6 +58,45 @@ class DesktopTests(unittest.TestCase):
         for proc in processes:
             proc.terminate.assert_called_once()
             self.assertTrue(proc.stdout.closed)
+
+    def test_profile(self):
+        root = assistant.tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                assistant, "PROFILE_PATH", Path(folder) / "profile.txt"), patch.object(
+                assistant, "CodexSession"), patch.object(assistant, "Presentation"), patch.object(
+                assistant, "audio_devices", return_value=({}, {}, None, None)), patch.object(
+                assistant, "windows", return_value={"Test": "test"}), patch.object(
+                assistant, "capture_window", return_value=object()):
+            app = assistant.App(root)
+            app.overlay.switch()
+            app.profile_button.invoke()
+            panel = app.overlay.body.place_slaves()[0]
+            buttons = {b.cget("text"): b for b in panel.winfo_children()[-1].winfo_children()}
+            editor = next(w for w in panel.winfo_children() if isinstance(w, assistant.tk.Frame))
+            editor.winfo_children()[-1].insert("1.0", "Разработчик")
+            buttons["Сохранить"].invoke()
+            self.assertEqual(assistant.PROFILE_PATH.read_text(encoding="utf-8"), "Разработчик")
+            app.question.insert(0, "test")
+            app.manual_hint()
+            app.win.set("Test")
+            app.answer()
+            app.cancel_answer()
+            app.auto.set(True)
+            app.workers.append(True)
+            app.rows.append(("other", "question"))
+            app.pending.append(((0,), 1))
+            app.auto_tick()
+            self.assertEqual([call.kwargs["profile"] for call in app.server.submit.call_args_list],
+                             ["Разработчик"] * 3)
+            app.profile_button.invoke()
+            panel = app.overlay.body.place_slaves()[0]
+            buttons = {b.cget("text"): b for b in panel.winfo_children()[-1].winfo_children()}
+            buttons["Очистить"].invoke()
+            buttons["Сохранить"].invoke()
+            self.assertFalse(assistant.PROFILE_PATH.exists())
+            self.assertEqual(app.profile, "")
 
     def test_ui(self):
         root = assistant.tk.Tk()
