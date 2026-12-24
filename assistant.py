@@ -135,10 +135,8 @@ class App:
         self.profile_status()
         ttk.Label(provider, text="  Оба канала → Deepgram").pack(side="left")
 
-        self.tx = ScrolledText(speech, height=7, wrap="word", state="disabled")
-        self.tx.pack(fill="both", expand=True)
         models = ttk.Frame(speech)
-        models.pack(fill="x", pady=(8, 0))
+        models.pack(fill="x", pady=(0, 6))
         self.selected = DEFAULT_MODELS.copy()
         try:
             saved = json.loads(MODEL_SETTINGS.read_text(encoding="utf-8"))
@@ -150,14 +148,16 @@ class App:
             pass
         self.pickers = {}
         self.choices = {}
-        for mode, title in [("text", "Подсказки"), ("image", "Снимки окна")]:
+        for mode, title in [("text", "Модель подсказок"), ("image", "Модель для снимков")]:
             ttk.Label(models, text=title).pack(side="left", padx=(0, 6))
             picker = ttk.Combobox(models, state="disabled", width=18)
             picker.set("Загрузка…")
             picker.pack(side="left", fill="x", expand=True, padx=(0, 12))
             picker.bind("<<ComboboxSelected>>", self.save_models)
             self.pickers[mode] = picker
-        body.rowconfigure(4, weight=1)
+        self.tx = ScrolledText(speech, height=7, wrap="word", state="disabled")
+        self.tx.pack(fill="both", expand=True)
+        body.rowconfigure(4, weight=1, minsize=100)
         ttk.Label(body, text="Вопрос · оставьте пустым для последнего вопроса в разговоре").grid(row=5, columnspan=3, sticky="w", pady=(10,2))
         self.question = ttk.Entry(body)
         self.question.grid(row=6, columnspan=3, sticky="ew")
