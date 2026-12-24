@@ -114,6 +114,31 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(assistant.PROFILE_PATH.exists())
             self.assertEqual(app.profile, "")
 
+    def test_reasoning(self):
+        root = assistant.tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                assistant, "MODEL_SETTINGS", Path(folder) / "models.json"), patch.object(
+                assistant, "CodexSession"), patch.object(assistant, "Presentation"), patch.object(
+                assistant, "audio_devices", return_value=({}, {}, None, None)), patch.object(
+                assistant, "windows", return_value={}):
+            app = assistant.App(root)
+            catalog = {name: dict(displayName=name, defaultReasoningEffort=levels[0],
+                       supportedReasoningEfforts=[dict(reasoningEffort=l) for l in levels])
+                       for name, levels in [("A", ["low", "medium"]), ("B", ["low", "high"])]}
+            app.populate_models(catalog)
+            app.effort.current(1)
+            app.effort.event_generate("<<ComboboxSelected>>")
+            app.question.insert(0, "Test")
+            app.manual_hint()
+            self.assertEqual(app.server.submit.call_args.kwargs["effort"], "medium")
+            self.assertIn("medium", assistant.MODEL_SETTINGS.read_text())
+            app.pickers["text"].current(1)
+            app.pickers["text"].event_generate("<<ComboboxSelected>>")
+            self.assertEqual(app.effort.get(), "low")
+            self.assertEqual(tuple(app.effort["values"]), ("low", "high"))
+
     def test_ui(self):
         root = assistant.tk.Tk()
         self.addCleanup(root.destroy)

@@ -8,7 +8,7 @@ import tempfile
 import os
 import sys
 import queue
-from codex_session import CodexSession, DEFAULT_MODELS
+from codex_session import CodexSession, DEFAULT_MODELS, reasoning_levels, select_effort
 from overlay import Overlay
 import threading
 import time
@@ -137,7 +137,7 @@ class App:
 
         models = ttk.Frame(speech)
         models.pack(fill="x", pady=(0, 6))
-        self.selected = DEFAULT_MODELS.copy()
+        self.selected = dict(DEFAULT_MODELS, effort="low")
         try:
             saved = json.loads(MODEL_SETTINGS.read_text(encoding="utf-8"))
             if isinstance(saved, dict):
@@ -155,9 +155,17 @@ class App:
             picker.pack(side="left", fill="x", expand=True, padx=(0, 12))
             picker.bind("<<ComboboxSelected>>", self.save_models)
             self.pickers[mode] = picker
+        reasoning = ttk.Frame(speech)
+        reasoning.pack(fill="x", pady=(0, 6))
+        ttk.Label(reasoning, text="Уровень рассуждения для подсказок").pack(side="left")
+        self.effort = ttk.Combobox(reasoning, state="disabled", width=12)
+        self.effort.set(self.selected["effort"])
+        self.effort.pack(side="left", padx=8)
+        self.effort.bind("<<ComboboxSelected>>", self.save_models)
+        ttk.Label(reasoning, text="Чем выше уровень, тем дольше может быть ожидание").pack(side="left")
         self.tx = ScrolledText(speech, height=7, wrap="word", state="disabled")
         self.tx.pack(fill="both", expand=True)
-        body.rowconfigure(4, weight=1, minsize=100)
+        body.rowconfigure(4, weight=1, minsize=135)
         ttk.Label(body, text="Вопрос · оставьте пустым для последнего вопроса в разговоре").grid(row=5, columnspan=3, sticky="w", pady=(10,2))
         self.question = ttk.Entry(body)
         self.question.grid(row=6, columnspan=3, sticky="ew")
@@ -190,6 +198,7 @@ class App:
         self.poll_timer = root.after(40, self.poll)
 
     def populate_models(self, catalog):
+        self.catalog = catalog
         for mode, picker in self.pickers.items():
             options = {key: entry["displayName"] for key, entry in catalog.items()
                        if mode in (entry.get("inputModalities") or ["text"])}
@@ -204,10 +213,25 @@ class App:
                 self.status.config(text="Прежняя модель недоступна. Проверьте выбор.")
             picker.current(self.choices[mode].index(self.selected[mode]))
 
+        self.update_effort()
+
+    def update_effort(self):
+        entry = self.catalog.get(self.selected["text"])
+        levels = reasoning_levels(entry) if entry else []
+        self.effort.config(values=levels, state="readonly" if levels else "disabled")
+        if levels:
+            self.selected["effort"] = select_effort(entry, self.selected["effort"])
+            self.effort.set(self.selected["effort"])
+        else:
+            self.effort.set("Авто")
+
     def save_models(self, event):
         for mode, picker in self.pickers.items():
             if picker.current() >= 0:
                 self.selected[mode] = self.choices[mode][picker.current()]
+        if event.widget is self.effort:
+            self.selected["effort"] = self.effort.get()
+        self.update_effort()
         temp = MODEL_SETTINGS.with_suffix(f".{os.getpid()}.tmp")
         try:
             MODEL_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
@@ -426,7 +450,8 @@ class App:
         self.display(self.out, "Codex готовит ответ…")
         prompt = make_prompt(transcript, question, image, manual=not with_image)
         mode = "image" if with_image else "text"
-        self.manual_token = self.server.submit(prompt, image, model=self.selected[mode], profile=self.profile)
+        self.manual_token = self.server.submit(prompt, image, model=self.selected[mode], profile=self.profile,
+                                               effort=None if with_image else self.selected["effort"])
         self.cancel.config(state="normal")
 
     def cancel_answer(self):
@@ -466,7 +491,8 @@ class App:
         self.hint_status.config(text="Автоподсказки · проверяю реплику…")
         self.hints.mark_set("live", "end-1c")
         self.hints.mark_gravity("live", "left")
-        self.auto_token = self.server.submit(make_prompt(context, question), model=self.selected["text"], profile=self.profile)
+        self.auto_token = self.server.submit(make_prompt(context, question), model=self.selected["text"],
+                                             profile=self.profile, effort=self.selected["effort"])
 
     def show_reply(self, token, text, done):
         if token is self.manual_token:
