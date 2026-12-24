@@ -1,6 +1,7 @@
 """Desktop conversation assistant with Deepgram transcription."""
 from tkinter import simpledialog, messagebox, filedialog
 from resume_import import read_resume, ResumeError
+from resume_profile import analyze_resume
 from cloud_speech import load_key, save_key
 import json
 import tempfile
@@ -224,8 +225,8 @@ class App:
         panel.lift()
         ttk.Label(panel, text="Обо мне", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
         ttk.Label(panel, wraplength=650, text=(
-            "Загрузите PDF или DOCX либо укажите роль, стаж и проекты вручную. "
-            "Проверьте текст и удалите лишние контакты перед сохранением.")).pack(anchor="w", pady=10)
+            "При загрузке PDF или DOCX весь извлечённый текст отправляется в Codex. "
+            "Codex составит краткий профиль. Проверьте факты перед сохранением.")).pack(anchor="w", pady=10)
         editor = ScrolledText(panel, wrap="word", undo=True, height=10)
         editor.pack(fill="both", expand=True)
         editor.insert("1.0", self.profile)
@@ -237,19 +238,31 @@ class App:
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x")
 
+        cancelled = threading.Event()
+        panel.bind("<Destroy>", lambda event: cancelled.set())
+
         def choose_resume():
             filename = filedialog.askopenfilename(
-                parent=self.root, title="Выберите резюме",
+                parent=self.root, title="Выберите резюме для анализа в Codex",
                 filetypes=[("Резюме", "*.pdf *.docx *.PDF *.DOCX"), ("Все файлы", "*")])
             if not filename:
                 return
+            model = self.selected["text"]
             result = queue.Queue()
 
             def read():
                 try:
-                    result.put(read_resume(filename))
+                    raw = read_resume(filename)
+                    if cancelled.is_set():
+                        return
+                    result.put(None)
+                    result.put(analyze_resume(raw, model, cancelled))
                 except ResumeError as exc:
                     result.put(exc)
+                except Exception:
+                    result.put(ResumeError(
+                        "Не удалось получить профиль. Проверьте подключение к Codex "
+                        "и выбранную модель подсказок, затем повторите загрузку."))
 
             def finish():
                 try:
@@ -257,12 +270,17 @@ class App:
                 except queue.Empty:
                     panel.after(80, finish)
                     return
+                if text is None:
+                    upload.config(text="Codex анализирует…")
+                    panel.after(80, finish)
+                    return
+                save.config(state="normal")
                 upload.config(state="normal", text="Загрузить резюме")
                 if isinstance(text, ResumeError):
                     messagebox.showerror("Резюме", str(text), parent=self.root)
                     return
                 if editor.get("1.0", "end-1c").strip() and not messagebox.askyesno(
-                        "Обо мне", "Заменить текст в редакторе данными резюме? "
+                        "Обо мне", "Заменить текст в редакторе профилем от Codex? "
                         "Сохранённый профиль изменится после нажатия «Сохранить».", parent=self.root):
                     return
                 editor.replace("1.0", "end-1c", text)
@@ -270,6 +288,7 @@ class App:
                 editor.see("1.0")
                 editor.focus_set()
 
+            save.config(state="disabled")
             upload.config(state="disabled", text="Читаю резюме…")
             threading.Thread(target=read, daemon=True).start()
             panel.after(80, finish)
@@ -291,7 +310,8 @@ class App:
                 self.profile_status()
             panel.destroy()
 
-        ttk.Button(buttons, text="Сохранить", command=apply).pack(side="right")
+        save = ttk.Button(buttons, text="Сохранить", command=apply)
+        save.pack(side="right")
         ttk.Button(buttons, text="Отмена", command=panel.destroy).pack(side="right", padx=8)
         ttk.Button(buttons, text="Очистить", command=lambda: editor.delete("1.0", "end")).pack(side="left")
 

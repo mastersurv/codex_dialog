@@ -1,4 +1,9 @@
+import json
 import tempfile
+import threading
+from unittest.mock import patch
+
+from resume_profile import analyze_resume, format_profile, SECTIONS, SCHEMA
 import unittest
 from pathlib import Path
 from zipfile import ZipFile
@@ -54,3 +59,26 @@ class ResumeTests(unittest.TestCase):
             read_resume(file.with_suffix(".doc"))
         with self.assertRaises(ResumeError):
             read_resume(file)
+
+
+class ProfileTests(unittest.TestCase):
+    def test_isolated_analysis(self):
+        sections = {key: [] for key in SECTIONS}
+        sections["skills"] = ["Python", "Python"]
+        sections["limits"] = ["Kafka только в теории"]
+        with patch("resume_profile.CodexClient") as factory:
+            client = factory.return_value
+            client.turn.return_value = json.dumps(sections)
+            text = analyze_resume("Резюме", "test-model", threading.Event())
+            self.assertEqual(text.count("Python"), 1)
+            self.assertIn("Границы опыта", text)
+            self.assertNotIn("Результаты", text)
+            self.assertIn("Резюме", client.turn.call_args.args[1])
+            self.assertEqual(client.turn.call_args.args[3], "test-model")
+            self.assertEqual(client.turn.call_args.kwargs["schema"], SCHEMA)
+            client.disconnect.assert_called_once()
+
+    def test_invalid_profiles(self):
+        for result in ("Ошибка", "{}", json.dumps({key: [] for key in SECTIONS})):
+            with self.assertRaises(ResumeError):
+                format_profile(result)

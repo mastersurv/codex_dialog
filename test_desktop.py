@@ -79,7 +79,8 @@ class DesktopTests(unittest.TestCase):
             field.insert("1.0", "Черновик")
             upload = buttons["Загрузить резюме"]
             with patch.object(assistant.filedialog, "askopenfilename", return_value="cv.pdf"), \
-                    patch.object(assistant, "read_resume", return_value="Разработчик"), \
+                    patch.object(assistant, "read_resume", return_value="Полное резюме"), \
+                    patch.object(assistant, "analyze_resume", return_value="Разработчик") as analyze, \
                     patch.object(assistant.messagebox, "askyesno", side_effect=[False, True]):
                 for expected in ("Черновик", "Разработчик"):
                     upload.invoke()
@@ -89,6 +90,7 @@ class DesktopTests(unittest.TestCase):
                         if not upload.instate(["disabled"]):
                             break
                     self.assertEqual(field.get("1.0", "end-1c"), expected)
+                    self.assertEqual(analyze.call_args.args[:2], ("Полное резюме", app.selected["text"]))
                     self.assertFalse(assistant.PROFILE_PATH.exists())
             buttons["Сохранить"].invoke()
             self.assertEqual(assistant.PROFILE_PATH.read_text(encoding="utf-8"), "Разработчик")
