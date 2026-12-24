@@ -1,5 +1,6 @@
 """Desktop conversation assistant with Deepgram transcription."""
-from tkinter import simpledialog, messagebox
+from tkinter import simpledialog, messagebox, filedialog
+from resume_import import read_resume, ResumeError
 from cloud_speech import load_key, save_key
 import json
 import tempfile
@@ -223,8 +224,8 @@ class App:
         panel.lift()
         ttk.Label(panel, text="Обо мне", font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
         ttk.Label(panel, wraplength=650, text=(
-            "Укажите роль, стаж, технологии и 2–3 проекта. Опишите личный вклад и результаты. "
-            "Отметьте, с чем знакомы только в теории.")).pack(anchor="w", pady=10)
+            "Загрузите PDF или DOCX либо укажите роль, стаж и проекты вручную. "
+            "Проверьте текст и удалите лишние контакты перед сохранением.")).pack(anchor="w", pady=10)
         editor = ScrolledText(panel, wrap="word", undo=True, height=10)
         editor.pack(fill="both", expand=True)
         editor.insert("1.0", self.profile)
@@ -235,6 +236,46 @@ class App:
             "Чтобы удалить профиль, сохраните пустое поле.")).pack(anchor="w", pady=12)
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x")
+
+        def choose_resume():
+            filename = filedialog.askopenfilename(
+                parent=self.root, title="Выберите резюме",
+                filetypes=[("Резюме", "*.pdf *.docx *.PDF *.DOCX"), ("Все файлы", "*")])
+            if not filename:
+                return
+            result = queue.Queue()
+
+            def read():
+                try:
+                    result.put(read_resume(filename))
+                except ResumeError as exc:
+                    result.put(exc)
+
+            def finish():
+                try:
+                    text = result.get_nowait()
+                except queue.Empty:
+                    panel.after(80, finish)
+                    return
+                upload.config(state="normal", text="Загрузить резюме")
+                if isinstance(text, ResumeError):
+                    messagebox.showerror("Резюме", str(text), parent=self.root)
+                    return
+                if editor.get("1.0", "end-1c").strip() and not messagebox.askyesno(
+                        "Обо мне", "Заменить текст в редакторе данными резюме? "
+                        "Сохранённый профиль изменится после нажатия «Сохранить».", parent=self.root):
+                    return
+                editor.replace("1.0", "end-1c", text)
+                editor.mark_set("insert", "1.0")
+                editor.see("1.0")
+                editor.focus_set()
+
+            upload.config(state="disabled", text="Читаю резюме…")
+            threading.Thread(target=read, daemon=True).start()
+            panel.after(80, finish)
+
+        upload = ttk.Button(buttons, text="Загрузить резюме", command=choose_resume)
+        upload.pack(side="left", padx=(0, 8))
 
         def apply():
             text = editor.get("1.0", "end-1c").strip()

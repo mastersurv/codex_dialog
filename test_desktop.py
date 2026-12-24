@@ -75,7 +75,21 @@ class DesktopTests(unittest.TestCase):
             panel = app.overlay.body.place_slaves()[0]
             buttons = {b.cget("text"): b for b in panel.winfo_children()[-1].winfo_children()}
             editor = next(w for w in panel.winfo_children() if isinstance(w, assistant.tk.Frame))
-            editor.winfo_children()[-1].insert("1.0", "Разработчик")
+            field = editor.winfo_children()[-1]
+            field.insert("1.0", "Черновик")
+            upload = buttons["Загрузить резюме"]
+            with patch.object(assistant.filedialog, "askopenfilename", return_value="cv.pdf"), \
+                    patch.object(assistant, "read_resume", return_value="Разработчик"), \
+                    patch.object(assistant.messagebox, "askyesno", side_effect=[False, True]):
+                for expected in ("Черновик", "Разработчик"):
+                    upload.invoke()
+                    for _ in range(50):
+                        root.after(10)
+                        root.update()
+                        if not upload.instate(["disabled"]):
+                            break
+                    self.assertEqual(field.get("1.0", "end-1c"), expected)
+                    self.assertFalse(assistant.PROFILE_PATH.exists())
             buttons["Сохранить"].invoke()
             self.assertEqual(assistant.PROFILE_PATH.read_text(encoding="utf-8"), "Разработчик")
             app.question.insert(0, "test")
