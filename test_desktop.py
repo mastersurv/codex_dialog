@@ -1,5 +1,6 @@
 """Offline tests. Run with python -m unittest in a desktop session or under Xvfb."""
 import queue
+import json
 import tempfile
 from pathlib import Path
 import socket
@@ -65,6 +66,7 @@ class DesktopTests(unittest.TestCase):
         root.withdraw()
         with tempfile.TemporaryDirectory() as folder, patch.object(
                 assistant, "PROFILE_PATH", Path(folder) / "profile.txt"), patch.object(
+                assistant, "MODEL_SETTINGS", Path(folder) / "models.json"), patch.object(
                 assistant, "CodexSession"), patch.object(assistant, "Presentation"), patch.object(
                 assistant, "audio_devices", return_value=({}, {}, None, None)), patch.object(
                 assistant, "windows", return_value={"Test": "test"}), patch.object(
@@ -104,6 +106,8 @@ class DesktopTests(unittest.TestCase):
             app.rows.append(("other", "question"))
             app.pending.append(((0,), 1))
             app.auto_tick()
+            for call in app.server.submit.call_args_list:
+                self.assertIn(assistant.STYLES["Разговорный"], call.args[0])
             self.assertEqual([call.kwargs["profile"] for call in app.server.submit.call_args_list],
                              ["Разработчик"] * 3)
             app.profile_button.invoke()
@@ -124,6 +128,10 @@ class DesktopTests(unittest.TestCase):
                 assistant, "audio_devices", return_value=({}, {}, None, None)), patch.object(
                 assistant, "windows", return_value={}):
             app = assistant.App(root)
+            self.assertEqual(app.style.get(), "Разговорный")
+            app.style.set("Деловой")
+            app.style.event_generate("<<ComboboxSelected>>")
+            self.assertEqual(json.loads(assistant.MODEL_SETTINGS.read_text())["style"], "Деловой")
             catalog = {name: dict(displayName=name, defaultReasoningEffort=levels[0],
                        supportedReasoningEfforts=[dict(reasoningEffort=l) for l in levels])
                        for name, levels in [("A", ["low", "medium"]), ("B", ["low", "high"])]}
@@ -132,6 +140,7 @@ class DesktopTests(unittest.TestCase):
             app.effort.event_generate("<<ComboboxSelected>>")
             app.question.insert(0, "Test")
             app.manual_hint()
+            self.assertIn(assistant.STYLES["Деловой"], app.server.submit.call_args.args[0])
             self.assertEqual(app.server.submit.call_args.kwargs["effort"], "medium")
             self.assertIn("medium", assistant.MODEL_SETTINGS.read_text())
             app.pickers["text"].current(1)
