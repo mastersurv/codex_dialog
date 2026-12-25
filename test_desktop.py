@@ -106,6 +106,11 @@ class DesktopTests(unittest.TestCase):
             app.rows.append(("other", "question"))
             app.pending.append(((0,), 1))
             app.auto_tick()
+            token = app.auto_token
+            app.show_reply(token, "Смотрю блокировки.\n\n```sql\nSELECT pid", False)
+            self.assertEqual(app.hints.get("1.0", "end-1c"), "Смотрю блокировки.")
+            app.show_reply(token, "Смотрю блокировки.\n\n```sql\nSELECT pid\n```", True)
+            self.assertEqual(app.hints.get("1.0", "end-1c"), "Смотрю блокировки.")
             for call in app.server.submit.call_args_list:
                 self.assertIn(assistant.STYLES["Разговорный"], call.args[0])
             self.assertEqual([call.kwargs["profile"] for call in app.server.submit.call_args_list],
@@ -117,6 +122,21 @@ class DesktopTests(unittest.TestCase):
             buttons["Сохранить"].invoke()
             self.assertFalse(assistant.PROFILE_PATH.exists())
             self.assertEqual(app.profile, "")
+
+    def test_auto_format(self):
+        clean = assistant.compact_hint
+        self.assertEqual(clean("**Проверю план.**\n\n- Сравню оценки. Ещё текст."),
+                         "Проверю план. Сравню оценки.")
+        self.assertEqual(clean("Сначала проверю блокировки. Вот запрос:\nSELECT * FROM locks"),
+                         "Сначала проверю блокировки.")
+        self.assertEqual(clean("def test():\n    pass"), "")
+        self.assertEqual(clean("NO_HINT"), "")
+        self.assertEqual(clean("NO_H"), "")
+        self.assertLessEqual(len(clean("слово " * 120)), 240)
+        self.assertIn(assistant.RULES, assistant.make_prompt("", "SQL", style=assistant.CUSTOM_STYLE,
+                                                          custom="Приводи код"))
+        self.assertNotIn(assistant.RULES, assistant.make_prompt("", "SQL", manual=True))
+        self.assertNotIn(assistant.RULES, assistant.make_prompt("", "SQL", image=object()))
 
     def test_paste(self):
         root = assistant.tk.Tk()

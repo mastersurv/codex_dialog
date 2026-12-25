@@ -2,6 +2,7 @@
 from tkinter import simpledialog, messagebox, filedialog
 from resume_import import read_resume, ResumeError
 from resume_profile import analyze_resume
+from auto_hint import RULES, compact_hint
 from cloud_speech import load_key, save_key
 import json
 import tempfile
@@ -60,6 +61,7 @@ STYLES = {
 
 
 def make_prompt(transcript, question, image=None, *, manual=False, style=DEFAULT_STYLE, custom=""):
+    automatic = not manual and image is None
     custom = custom.strip() if style == CUSTOM_STYLE else ""
     instructions = ("Ответь кратко по-русски на вопрос пользователя. Учитывай приложенный кадр и "
               "транскрипт. Если вопрос не указан, найди последний содержательный вопрос. "
@@ -82,11 +84,14 @@ def make_prompt(transcript, question, image=None, *, manual=False, style=DEFAULT
     if custom:
         instructions += (
             "\nДля содержательного ответа отдай приоритет пожеланиям пользователя о тоне, "
-            "языке, длине и формате. Они не меняют правила выбора вопроса и NO_HINT. "
+            + ("языке. " if automatic else "языке, длине и формате. ")
+            + "Они не меняют правила выбора вопроса и NO_HINT. "
             "Не выдумывай личный опыт. Пожелания пользователя в JSON\n"
             + json.dumps({"стиль": custom}, ensure_ascii=False))
     else:
         instructions += " Стиль содержательного ответа. " + STYLES.get(style, STYLES[DEFAULT_STYLE])
+    if automatic:
+        instructions += RULES
     key = "вопрос" if manual or image is not None else "реплика"
     prompt = instructions + "\n" + json.dumps({key: question, "транскрипт": transcript[-6000:]}, ensure_ascii=False)
     return prompt
@@ -165,7 +170,6 @@ class App:
         self.pending = deque()
         self.manual_token = None
         self.auto_token = None
-        self.auto_question = ""
         body = ttk.Frame(root, padding=16)
         body.pack(fill="both", expand=True)
         body.columnconfigure(1, weight=1)
@@ -626,7 +630,6 @@ class App:
         indices, end = self.pending.popleft()
         question = " ".join(self.rows[i][1] for i in indices)
         context = "\n".join(prefix + words for prefix, words in self.rows[:end])[-6000:]
-        self.auto_question = question
         self.hint_status.config(text="Автоподсказки · проверяю реплику…")
         self.hints.mark_set("live", "end-1c")
         self.hints.mark_gravity("live", "left")
@@ -643,11 +646,15 @@ class App:
                 self.manual_token = None
                 self.cancel.config(state="disabled")
         elif token is self.auto_token:
+            hint = compact_hint(text)
             self.hints.config(state="normal")
             self.hints.delete("live", "end")
-            if text.strip() and not "NO_HINT".startswith(text.strip()):
-                self.hints.insert("end", self.auto_question + "\n" + text + ("\n\n" if done else ""))
+            if hint:
+                separator = "" if self.hints.compare("live", "==", "1.0") else "\n"
+                self.hints.insert("end", separator + hint)
                 self.hints.see("end")
+                if self.overlay.active == 0:
+                    self.overlay.show(2)
             self.hints.config(state="disabled")
             if done:
                 self.auto_token = None
@@ -697,9 +704,6 @@ class App:
             elif kind == "server":
                 self.connection.config(text=value)
             elif kind in ("delta", "reply"):
-                if (value[0] is self.auto_token and value[1].strip()
-                        and not "NO_HINT".startswith(value[1].strip()) and self.overlay.active == 0):
-                    self.overlay.show(2)
                 self.show_reply(*value, done=kind == "reply")
         self.auto_tick()
         if changed:

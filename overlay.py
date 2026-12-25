@@ -50,6 +50,7 @@ class Overlay:
         self.text = tk.Text(self.panel, bg=BG, fg=LIGHT, relief="flat", highlightthickness=0,
                             wrap="word", font=("Segoe UI", 11), spacing3=5, padx=3, pady=6,
                             width=1, height=1, state="disabled", selectbackground="#385776")
+        self.text.tag_configure("previous", foreground=MUTED)
         self.text.pack(fill="both", expand=True)
         self.button(body, "Свернуть в панель", self.switch).grid(row=12, column=0, sticky="w")
         tk.Label(body, text="Непрозрачность панели, %").grid(row=12, column=1, sticky="e")
@@ -84,6 +85,7 @@ class Overlay:
 
     def show(self, index):
         self.active = index
+        self.text.config(spacing3=2 if index == 2 else 5)
         for i, tab in self.tabs.items():
             tab.config(bg=ACCENT if i == index else PANEL, fg=BG if i == index else MUTED)
         self.render(reset=True)
@@ -111,6 +113,8 @@ class Overlay:
         self.text.config(state="normal")
         self.text.delete("1.0", "end")
         self.text.insert("end", value)
+        if self.active == 2 and "\n" in value:
+            self.text.tag_add("previous", "1.0", "end-1c linestart")
         self.text.config(state="disabled")
         if self.active != 1 and (reset or bottom >= .98):
             self.text.see("end")
