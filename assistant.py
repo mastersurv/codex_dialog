@@ -92,6 +92,63 @@ def make_prompt(transcript, question, image=None, *, manual=False, style=DEFAULT
     return prompt
 
 
+def enable_paste(field, parent):
+    multiline = isinstance(field, tk.Text)
+
+    def paste(event=None):
+        try:
+            text = field.clipboard_get()
+        except tk.TclError:
+            field.bell()
+            return "break"
+        if not text:
+            return "break"
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        if multiline:
+            field.edit_separator()
+            if field.tag_ranges("sel"):
+                field.replace("sel.first", "sel.last", text)
+                field.tag_remove("sel", "1.0", "end")
+            else:
+                field.insert("insert", text)
+            field.edit_separator()
+            field.see("insert")
+        else:
+            if field.selection_present():
+                field.icursor("sel.first")
+                field.delete("sel.first", "sel.last")
+            field.insert("insert", " ".join(text.splitlines()))
+        field.focus_set()
+        return "break"
+
+    def shortcut(event):
+        # Windows reports the same virtual key for V and Cyrillic М.
+        if (event.keysym.lower() in ("v", "cyrillic_em", "м")
+                or (os.name == "nt" and event.keycode == 86)):
+            return paste()
+
+    menu = tk.Menu(field, tearoff=False)
+    menu.add_command(label="Вставить", accelerator="Ctrl+V", command=paste)
+    menu.add_command(label="Выделить всё", command=lambda: field.event_generate("<<SelectAll>>"))
+    field.bind("<Button-3>", lambda event: menu.tk_popup(event.x_root, event.y_root))
+    field.bind("<Control-KeyPress>", shortcut)
+    field.bind("<Shift-Insert>", paste)
+    field.bind("<<Paste>>", paste)
+    return ttk.Button(parent, text="Вставить", command=paste)
+
+
+class KeyDialog(simpledialog.Dialog):
+    def body(self, master):
+        ttk.Label(master, text="Новый API-ключ Deepgram").pack(anchor="w", pady=6)
+        self.entry = ttk.Entry(master, show="*", width=42)
+        self.entry.pack(side="left")
+        enable_paste(self.entry, master).pack(side="left", padx=6)
+        return self.entry
+
+    def apply(self):
+        self.result = self.entry.get()
+
+
 class App:
     def __init__(self, root):
         self.root = root
@@ -200,7 +257,8 @@ class App:
         body.rowconfigure(4, weight=1, minsize=135)
         ttk.Label(body, text="Вопрос · оставьте пустым для последнего вопроса в разговоре").grid(row=5, columnspan=3, sticky="w", pady=(10,2))
         self.question = ttk.Entry(body)
-        self.question.grid(row=6, columnspan=3, sticky="ew")
+        self.question.grid(row=6, columnspan=2, sticky="ew")
+        enable_paste(self.question, body).grid(row=6, column=2, sticky="w", padx=6)
         actions = ttk.Frame(body)
         actions.grid(row=7, columnspan=3, sticky="w", pady=8)
         self.manual = ttk.Button(actions, text="Подсказать сейчас  ·  F8", command=self.manual_hint)
@@ -302,6 +360,7 @@ class App:
             "Чтобы удалить промпт, сохраните пустое поле.")).pack(anchor="w", pady=12)
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x")
+        enable_paste(editor, buttons).pack(side="left", padx=(0, 8))
 
         def apply():
             text = editor.get("1.0", "end-1c").strip()
@@ -339,6 +398,7 @@ class App:
             "Чтобы удалить профиль, сохраните пустое поле.")).pack(anchor="w", pady=12)
         buttons = ttk.Frame(panel)
         buttons.pack(fill="x")
+        enable_paste(editor, buttons).pack(side="left", padx=(0, 8))
 
         cancelled = threading.Event()
         panel.bind("<Destroy>", lambda event: cancelled.set())
@@ -424,7 +484,7 @@ class App:
             self.change_key()
 
     def change_key(self):
-        key = simpledialog.askstring("Deepgram", "Новый API-ключ Deepgram", show="*", parent=self.root)
+        key = KeyDialog(self.root, title="Deepgram").result
         if key and key.strip():
             try:
                 save_key(key)

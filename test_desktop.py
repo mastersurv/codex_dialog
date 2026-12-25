@@ -118,6 +118,28 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(assistant.PROFILE_PATH.exists())
             self.assertEqual(app.profile, "")
 
+    def test_paste(self):
+        root = assistant.tk.Tk()
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        for field in (assistant.ttk.Entry(root), assistant.ttk.Entry(root, show="*"),
+                      assistant.ScrolledText(root, undo=True)):
+            multi = isinstance(field, assistant.tk.Text)
+            button = assistant.enable_paste(field, root)
+            if multi:
+                field.insert("1.0", "aXXXb")
+                field.tag_add("sel", "1.1", "1.4")
+            else:
+                field.insert(0, "aXXXb")
+                field.selection_range(1, 4)
+            with patch.object(field, "clipboard_get", return_value="Привет\r\nмир"):
+                field.event_generate("<<Paste>>")
+            value = field.get("1.0", "end-1c") if multi else field.get()
+            self.assertEqual(value, "aПривет\nмирb" if multi else "aПривет мирb")
+            with patch.object(field, "clipboard_get", return_value=""):
+                button.invoke()
+            self.assertEqual(field.get("1.0", "end-1c") if multi else field.get(), value)
+
     def test_custom_style(self):
         root = assistant.tk.Tk()
         self.addCleanup(root.destroy)
@@ -143,7 +165,9 @@ class DesktopTests(unittest.TestCase):
 
             field, buttons = controls()
             text = "Отвечай кратко.\nДобавь пример."
-            field.insert("1.0", text)
+            with patch.object(field, "clipboard_get", return_value=text):
+                buttons["Вставить"].invoke()
+            self.assertEqual(field.get("1.0", "end-1c"), text)
             buttons["Сохранить"].invoke()
             self.assertEqual(app.active_prompt(), text)
             self.assertEqual(json.loads(assistant.MODEL_SETTINGS.read_text())["custom_style"], text)
