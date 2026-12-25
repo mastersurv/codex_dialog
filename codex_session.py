@@ -32,6 +32,7 @@ class CodexClient:
         self.process = None
         self.serial = 0
         self.profile = ""
+        self.custom_style = ""
         self.history = deque(maxlen=4)
     @staticmethod
     def read_lines(stream, inbox):
@@ -206,9 +207,9 @@ class CodexSession(CodexClient):
         self.worker = threading.Thread(target=self.run, daemon=False)
         self.worker.start()
 
-    def submit(self, prompt, image=None, *, model=None, profile="", effort=None):
+    def submit(self, prompt, image=None, *, model=None, profile="", effort=None, custom_style=""):
         token = threading.Event()
-        self.jobs.put((token, prompt, image, model, profile, effort))
+        self.jobs.put((token, prompt, image, model, profile, effort, custom_style))
         return token
 
     def close(self):
@@ -234,7 +235,7 @@ class CodexSession(CodexClient):
                         continue
                     if job is None:
                         break
-                    token, prompt, image, model, profile, effort = job
+                    token, prompt, image, model, profile, effort, custom_style = job
                     if token.is_set():
                         continue
                     for attempt in range(2):
@@ -243,11 +244,12 @@ class CodexSession(CodexClient):
                                 self.connect()
                             if token.is_set():
                                 break
-                            if profile != self.profile:
+                            if profile != self.profile or custom_style != self.custom_style:
                                 self.start_thread()
                                 self.history.clear()
                                 self.restore = False
                                 self.profile = profile
+                                self.custom_style = custom_style
                             result = self.turn(token, prompt, image, model, effort=effort)
                         except (OSError, subprocess.SubprocessError) as exc:
                             self.disconnect()

@@ -118,6 +118,57 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(assistant.PROFILE_PATH.exists())
             self.assertEqual(app.profile, "")
 
+    def test_custom_style(self):
+        root = assistant.tk.Tk()
+        self.addCleanup(root.destroy)
+        self.addCleanup(root.update_idletasks)
+        root.withdraw()
+        with tempfile.TemporaryDirectory() as folder, patch.object(
+                assistant, "MODEL_SETTINGS", Path(folder) / "models.json"), patch.object(
+                assistant, "PROFILE_PATH", Path(folder) / "profile.txt"), patch.object(
+                assistant, "CodexSession"), patch.object(assistant, "Presentation"), patch.object(
+                assistant, "audio_devices", return_value=({}, {}, None, None)), patch.object(
+                assistant, "windows", return_value={}):
+            app = assistant.App(root)
+            self.addCleanup(lambda: root.after_cancel(app.poll_timer))
+            app.overlay.switch()
+            app.style.set(assistant.CUSTOM_STYLE)
+            app.style.event_generate("<<ComboboxSelected>>")
+
+            def controls():
+                panel = app.overlay.body.place_slaves()[0]
+                buttons = {b.cget("text"): b for b in panel.winfo_children()[-1].winfo_children()}
+                frame = next(w for w in panel.winfo_children() if isinstance(w, assistant.tk.Frame))
+                return frame.winfo_children()[-1], buttons
+
+            field, buttons = controls()
+            text = "Отвечай кратко.\nДобавь пример."
+            field.insert("1.0", text)
+            buttons["Сохранить"].invoke()
+            self.assertEqual(app.active_prompt(), text)
+            self.assertEqual(json.loads(assistant.MODEL_SETTINGS.read_text())["custom_style"], text)
+            app.question.insert(0, "Test")
+            app.manual_hint()
+            self.assertIn(json.dumps(text, ensure_ascii=False), app.server.submit.call_args.args[0])
+            app.style.set(assistant.DEFAULT_STYLE)
+            app.style.event_generate("<<ComboboxSelected>>")
+            app.manual_hint()
+            self.assertNotIn("Добавь пример", app.server.submit.call_args.args[0])
+            app.prompt_button.invoke()
+            field, buttons = controls()
+            self.assertEqual(field.get("1.0", "end-1c"), text)
+            buttons["Очистить"].invoke()
+            buttons["Отмена"].invoke()
+            self.assertEqual(app.selected["custom_style"], text)
+            app.style.set(assistant.CUSTOM_STYLE)
+            app.style.event_generate("<<ComboboxSelected>>")
+            app.prompt_button.invoke()
+            field, buttons = controls()
+            buttons["Очистить"].invoke()
+            buttons["Сохранить"].invoke()
+            self.assertEqual(app.style.get(), assistant.DEFAULT_STYLE)
+            self.assertEqual(app.selected["custom_style"], "")
+
     def test_reasoning(self):
         root = assistant.tk.Tk()
         self.addCleanup(root.destroy)
