@@ -1,11 +1,12 @@
 """Presentation limits for streamed automatic hints only."""
 import re
 
-LIMIT = 240
+LIMIT = 450
+MAX_SENTENCES = 4
 RULES = f"""
 Обязательный формат автоподсказки имеет приоритет над пожеланиями о длине и оформлении.
-Если нужен ответ, дай одну готовую устную реплику. Один абзац, 1–2 коротких предложения,
-до 35 слов и {LIMIT} символов. Сразу суть, без повтора вопроса, заголовков, списков и Markdown.
+Если нужен ответ, дай одну готовую устную реплику. Ориентир — 3–{MAX_SENTENCES} предложения
+в одном абзаце, максимум {LIMIT} символов. На простой вопрос можно ответить короче. Сразу суть, без повтора вопроса, заголовков, списков и Markdown.
 Даже если просят код, SQL-запрос или команду, объясни подход словами без синтаксиса,
 листингов и имён системных таблиц. При отсутствии вопроса сохраняй правило NO_HINT.
 """
@@ -34,11 +35,12 @@ def compact_hint(text):
     sentences = list(re.finditer(r"[.!?]+(?=\s|$)", text))
     if text.endswith(":"):
         text = text[:sentences[-1].end()] if sentences else ""
-    if len(sentences) >= 2:
-        text = text[:sentences[1].end()]
+    if len(sentences) >= MAX_SENTENCES:
+        text = text[:sentences[MAX_SENTENCES - 1].end()]
     if len(text) > LIMIT:
-        if sentences and sentences[0].end() <= LIMIT:
-            return text[:sentences[0].end()]
+        for sentence in reversed(sentences[:MAX_SENTENCES]):
+            if sentence.end() <= LIMIT:
+                return text[:sentence.end()]
         prefix = text[:LIMIT - 1]
         text = (prefix.rsplit(" ", 1)[0] if " " in prefix else prefix) + "…"
     return text

@@ -126,13 +126,18 @@ class DesktopTests(unittest.TestCase):
     def test_auto_format(self):
         clean = assistant.compact_hint
         self.assertEqual(clean("**Проверю план.**\n\n- Сравню оценки. Ещё текст."),
-                         "Проверю план. Сравню оценки.")
+                         "Проверю план. Сравню оценки. Ещё текст.")
         self.assertEqual(clean("Сначала проверю блокировки. Вот запрос:\nSELECT * FROM locks"),
                          "Сначала проверю блокировки.")
         self.assertEqual(clean("def test():\n    pass"), "")
         self.assertEqual(clean("NO_HINT"), "")
         self.assertEqual(clean("NO_H"), "")
-        self.assertLessEqual(len(clean("слово " * 120)), 240)
+        self.assertLessEqual(len(clean("слово " * 120)), 450)
+        four = "Первое. Второе. Третье. Четвёртое."
+        self.assertEqual(clean(four + " Пятое."), four)
+        three = " ".join(["Слово " * 24 + "раз."] * 3)
+        self.assertEqual(clean(three + " Слишком длинное продолжение."), three)
+        self.assertEqual(clean("а" * 449 + "."), "а" * 449 + ".")
         self.assertIn(assistant.RULES, assistant.make_prompt("", "SQL", style=assistant.CUSTOM_STYLE,
                                                           custom="Приводи код"))
         self.assertNotIn(assistant.RULES, assistant.make_prompt("", "SQL", manual=True))
